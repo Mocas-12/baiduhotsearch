@@ -69,7 +69,7 @@ One board shows you one platform's view — and Baidu's skews entertainment. Thi
 | 💻 Tech | V2EX | Official open API |
 | 💻 Tech | Juejin / Product Hunt | Juejin open API; Product Hunt Atom feed |
 
-> 💡 All 16 sources verified live on Streamlit Cloud: domestic sources connect to first-party APIs directly (Weibo and Zhihu need no Cookie; Weibo auto-registers a visitor session on risk control, Zhihu uses the mobile channel), and the public 60s API instances are fallback only — their datacenter-IP rate limits don't affect cloud deploys. For extra Weibo stability, paste a `SUB=...` cookie in the sidebar; self-hosting a 60s API instance further reduces reliance on public instances.
+> 💡 All 16 sources verified live on Streamlit Cloud: domestic sources connect to first-party APIs directly (Weibo and Zhihu need no Cookie; Weibo auto-registers a visitor session on risk control, Zhihu uses the mobile channel), and the public 60s API instances are fallback only — their datacenter-IP rate limits don't affect cloud deploys. For extra Weibo stability, the deployer can set a `SUB=...` cookie (see Configuration below); self-hosting a 60s API instance further reduces reliance on public instances.
 
 ## 🧠 How It Works
 
@@ -104,17 +104,26 @@ streamlit run app.py
 
 ## ⚙️ Configuration
 
-Everything lives in the sidebar — no code changes needed:
+Proxy, API and cookie settings change how the server itself reaches the network, so they are **hidden from visitors by default**. The deployer sets them with environment variables (on Streamlit Cloud, root-level keys of the same name under App settings → Secrets):
+
+| Variable | Purpose |
+|---|---|
+| `HOTRADAR_SIXTY_BASE` | Self-hosted 60s API instance URL |
+| `HOTRADAR_WEIBO_COOKIE` | Weibo cookie (`SUB=...`) |
+| `HTTPS_PROXY` | HTTPS proxy |
+| `HOTRADAR_LOCAL_SETTINGS` | Set to `1` to show all network settings in the sidebar. **Local use only**; never enable it on a public deployment |
+
+For local use: `HOTRADAR_LOCAL_SETTINGS=1 streamlit run app.py` (in Windows PowerShell, run `$env:HOTRADAR_LOCAL_SETTINGS=1` first)
 
 - **60s API instance**: built-in official + community instances with automatic failover; public instances are rate-limited, so you can point to your [self-hosted instance](https://github.com/vikiboss/60s) (Docker / Node, one-click to Vercel / Zeabur)
-- **Weibo Cookie**: paste it once (login weibo.com → F12 → copy the `SUB=...` from any request header) to go direct to Weibo's official API — works on cloud deploys too; otherwise via 60s API
-- **Proxy**: the Baidu source connects directly to top.baidu.com and usually needs an HTTPS proxy outside mainland China; "Test connection / auto-pick proxy" included
-- **Sample data**: preview the full UI with no network
+- **Weibo Cookie**: get it once (login weibo.com → F12 → copy the `SUB=...` from any request header) to go direct to Weibo's official API — works on cloud deploys too; otherwise via 60s API
+- **Proxy**: the Baidu source connects directly to top.baidu.com and usually needs an HTTPS proxy outside mainland China; "Test connection / auto-pick proxy" is included in the local settings
+- **Sample data**: preview the full UI with no network (in the sidebar, open to everyone)
 
 ## ❓ FAQ
 
 **A source shows "temporarily unavailable"?**
-Usually public-instance rate limiting or an upstream hiccup — it auto-retries within 5 minutes. Check the diagnostics panel, or switch to a self-hosted 60s API instance.
+Usually public-instance rate limiting or an upstream hiccup — reopening the page after 2 minutes retries automatically. Check the diagnostics panel, or switch to a self-hosted 60s API instance.
 
 **Is history (new badges) kept forever?**
 Streamlit Cloud wipes the filesystem on redeploy, so history only accumulates within one instance's lifetime. Self-host with a persistent volume to keep it long-term (7 days retained by default).

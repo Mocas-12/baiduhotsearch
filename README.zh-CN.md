@@ -69,7 +69,7 @@
 | 💻 科技 | V2EX 热帖 | 官方开放 API |
 | 💻 科技 | 掘金热榜 / Product Hunt | 掘金开放 API；Product Hunt Atom 订阅 |
 
-> 💡 全部 16 个源在 Streamlit Cloud 实测在线：国内源均为第一方接口直连（微博、知乎免 Cookie；微博被风控时自动注册访客态，知乎走移动端通道），60s API 公共实例仅作兜底，其对数据中心 IP 的限流不影响云端部署。微博如遇风控，可在侧边栏粘贴 `SUB=...` Cookie 提高稳定性；也可自部署 60s API 实例并填入侧边栏，进一步降低对公共实例的依赖。
+> 💡 全部 16 个源在 Streamlit Cloud 实测在线：国内源均为第一方接口直连（微博、知乎免 Cookie；微博被风控时自动注册访客态，知乎走移动端通道），60s API 公共实例仅作兜底，其对数据中心 IP 的限流不影响云端部署。微博如遇风控，部署者可配置 `SUB=...` Cookie 提高稳定性；也可自部署 60s API 实例（见下方「配置说明」），进一步降低对公共实例的依赖。
 
 ## 🧠 工作原理
 
@@ -104,17 +104,26 @@ streamlit run app.py
 
 ## ⚙️ 配置说明
 
-全部配置在侧边栏，无需改代码：
+代理、接口和 Cookie 会改变服务器自身的出网方式，因此**默认不对访客开放**，由部署者用环境变量设置（Streamlit Cloud 在 App settings → Secrets 里写同名的根级键）：
 
-- **60s API 实例**：默认使用内置的官方 + 社区实例并自动容灾；公共实例限流较严，可填入[自部署实例](https://github.com/vikiboss/60s)地址（支持 Docker / Node，一键部署到 Vercel / Zeabur）
-- **微博 Cookie**：粘贴一次（登录 weibo.com → F12 → 任一请求头里的 `SUB=...`）即直连微博官方接口，云端部署也能用；不填则走 60s API
-- **代理**：百度源直连 top.baidu.com，海外网络通常需配置 HTTPS 代理；提供「测试连接 / 一键选代理」
-- **示例数据**：断网也可预览完整界面
+| 变量 | 作用 |
+|---|---|
+| `HOTRADAR_SIXTY_BASE` | 自部署 60s API 实例地址 |
+| `HOTRADAR_WEIBO_COOKIE` | 微博 Cookie（`SUB=...`） |
+| `HTTPS_PROXY` | HTTPS 代理 |
+| `HOTRADAR_LOCAL_SETTINGS` | 设为 `1` 时在侧边栏显示全部网络设置。**仅限本机自用**，公开部署不要开启 |
+
+本机使用：`HOTRADAR_LOCAL_SETTINGS=1 streamlit run app.py`（Windows PowerShell 先执行 `$env:HOTRADAR_LOCAL_SETTINGS=1`）
+
+- **60s API 实例**：默认使用内置的官方 + 社区实例并自动容灾；公共实例限流较严，可改用[自部署实例](https://github.com/vikiboss/60s)地址（支持 Docker / Node，一键部署到 Vercel / Zeabur）
+- **微博 Cookie**：取一次（登录 weibo.com → F12 → 任一请求头里的 `SUB=...`）即直连微博官方接口，云端部署也能用；不填则走 60s API
+- **代理**：百度源直连 top.baidu.com，海外网络通常需配置 HTTPS 代理；本机设置里提供「测试连接 / 一键选代理」
+- **示例数据**：断网也可预览完整界面（在侧边栏，所有人可用）
 
 ## ❓ 常见问题
 
 **某个源显示「暂时不可用」？**
-多为公共实例限流或上游故障，5 分钟内会自动重试恢复；持续失败可在诊断面板确认，或换自部署 60s API 实例。
+多为公共实例限流或上游故障，2 分钟后再次打开会自动重试；持续失败可在诊断面板确认，或换自部署 60s API 实例。
 
 **历史数据（新上榜标记）会一直保留吗？**
 Streamlit Cloud 的文件系统随应用重建而清空，历史只在本实例生命周期内累积；自部署挂载持久卷可长期保留（默认保留 7 天）。

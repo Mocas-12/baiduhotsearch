@@ -6,6 +6,8 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+import pytest
+
 import aggregate
 
 
@@ -109,3 +111,39 @@ def test_build_clusters_dissimilar_titles_never_merge():
         _item("zhihu", "知乎", "谷歌开发者大会"),
     ]
     assert aggregate.build_clusters(items) == []
+
+
+# ---------------------------------------------------------------- 关键信息冲突：字面相似但不是同一件事
+
+@pytest.mark.parametrize("a, b", [
+    ("中国女排夺冠", "中国男排夺冠"),
+    ("中国女排夺冠", "日本女排夺冠"),
+    ("国际金价大涨", "国际金价大跌"),
+    ("苹果发布iPhone17", "苹果发布iPhone18"),
+    ("湖南发布暴雨预警", "湖北发布暴雨预警"),
+    ("广州发布暴雨预警", "杭州发布暴雨预警"),
+])
+def test_conflicting_titles_never_merge(a, b):
+    assert aggregate._similar(aggregate.normalize_title(a), aggregate.normalize_title(b))
+    assert aggregate.build_clusters([_item("a", "源A", a), _item("b", "源B", b)]) == []
+
+
+@pytest.mark.parametrize("a, b", [
+    ("中国女排夺冠", "中国女排夺冠了"),
+    ("女排夺冠", "中国女排夺冠"),                    # 一方没提国家，不算冲突
+    ("中国女排3比0战胜日本女排", "中国女排3-0战胜日本女排"),
+    ("山体滑坡已致5人遇难", "山体滑坡已致8人遇难"),      # 伤亡数会更新
+    ("广东发布暴雨预警", "广州发布暴雨预警"),          # 省与市不互相比较
+])
+def test_same_event_still_merges(a, b):
+    clusters = aggregate.build_clusters([_item("a", "源A", a), _item("b", "源B", b)])
+    assert len(clusters) == 1
+
+
+def test_neutral_representative_does_not_bridge_conflict():
+    clusters = aggregate.build_clusters([
+        _item("a", "源A", "中国队夺冠", rank=1),
+        _item("b", "源B", "中国女排夺冠", rank=2),
+        _item("c", "源C", "中国男排夺冠", rank=3),
+    ], min_sources=1)
+    assert [c["sources"] for c in clusters] == [["源A", "源B"], ["源C"]]
