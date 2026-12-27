@@ -862,3 +862,26 @@ def test_gnews_and_nyt_wrap_rss_items():
         ("https://news.google.com/rss?hl=zh-CN&gl=CN&ceid=CN:zh-Hans", 30, True),
         ("https://cn.nytimes.com/rss/", 30, False),
     ]
+
+
+# ---------------------------------------------------------------- ISO 8601 时间（Atom 标准格式）
+
+@pytest.mark.parametrize("text", [
+    "Tue, 10 Sep 2024 08:00:00 GMT",
+    "2024-09-10T08:00:00Z",
+    "2024-09-10T08:00:00.123456Z",
+    "2024-09-10T01:00:00-07:00",
+    "2024-09-10T08:00:00",      # 无时区按 UTC
+])
+def test_parse_time_accepts_rfc822_and_iso(text):
+    assert sources._parse_time(text) == 1725955200.0
+
+
+@pytest.mark.parametrize("text", ["not-a-date", "", None])
+def test_parse_time_invalid_is_none(text):
+    assert sources._parse_time(text) is None
+
+
+def test_parse_rss_atom_iso_updated():
+    xml = ATOM_XML.replace("Tue, 10 Sep 2024 08:00:00 GMT", "2024-09-10T01:00:00-07:00")
+    assert sources._parse_rss(xml, with_time=True)[0][3] == 1725955200.0

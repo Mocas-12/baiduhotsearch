@@ -46,7 +46,28 @@ def _fmt_age(sec: float) -> str:
     return f"{int(sec // 60)} 分钟前" if sec < 3600 else f"{sec / 3600:.1f} 小时前"
 
 
+def _env(name: str) -> str:
+    """部署者配置：环境变量；Streamlit Cloud 的根级 Secrets 也会自动成为环境变量。"""
+    return (os.environ.get(name) or "").strip()
+
+
+def _local_settings() -> bool:
+    """是否在侧边栏开放网络设置（代理 / 自定义接口 / Cookie / 关闭 SSL 校验）。
+
+    这些选项会改变服务器自身的出网方式，抓到的数据还会写进所有访客共用的历史库，
+    因此默认关闭，只有部署者显式设置 HOTRADAR_LOCAL_SETTINGS=1（本机自用）才开放。
+    """
+    return _env("HOTRADAR_LOCAL_SETTINGS").lower() in ("1", "true", "yes", "on")
+
+
 def _cfg() -> dict:
+    if not _local_settings():
+        return {
+            "proxy": _env("HTTPS_PROXY") or _env("https_proxy") or None,
+            "insecure": False,
+            "sixty_base": _env("HOTRADAR_SIXTY_BASE") or None,
+            "weibo_cookie": _env("HOTRADAR_WEIBO_COOKIE") or None,
+        }
     return {
         "proxy": st.session_state.get("proxy_url", "").strip()
         if st.session_state.get("proxy_enabled") else None,
@@ -81,7 +102,7 @@ def _src_badge(name: str, color: str) -> str:
 def _fetch_one(key: str, cfg: dict, use_sample: bool, cached: Optional[dict]) -> dict:
     """纯函数（不访问 session_state，可安全跑在线程池里）：抓单源并附带历史标记。
 
-    降级链：实时抓取 → 本会话旧缓存 → SQLite 最近快照（≤24h）→ 示例数据 → 失败。
+    降级链：实时抓取 → 进程内旧缓存 → SQLite 最近快照（≤24h）→ 示例数据 → 失败。
     """
     try:
         items = sources.SOURCES[key]["fetch"](cfg)
@@ -96,7 +117,8 @@ def _fetch_one(key: str, cfg: dict, use_sample: bool, cached: Optional[dict]) ->
             pass
         return {"ok": True, "items": items, "stale": False, "ts": time.time()}
     except Exception as e:
-        if cached and cached.get("items"):
+        # 示例数据不能当旧缓存用，否则下一次失败就会被标成「实时数据的缓存快照」
+        if cached and cached.get("kind") in ("ok", "stale") and cached.get("items"):
             return {"ok": True, "items": cached["items"], "stale": True,
                     "ts": cached["ts"], "error": str(e)}
         try:  # SQLite 兜底：库里有 ≤24h 内的快照就展示，交叉榜不因个别源限流而残缺
@@ -137,20 +159,37 @@ def _stale_seed(key: str, cached: Optional[dict]) -> Optional[dict]:
     return None
 
 
+@st.cache_resource
+def _cache_store() -> dict:
+    """进程级缓存：{(抓取配置, 是否示例): {源 key: 缓存项}}。
+
+    放在 session_state 里的话，浏览器每次刷新都是新会话，缓存等于没有。
+    按抓取配置分桶，不同配置抓到的数据互不可见。
+    """
+    return {}
+
+
+def _data_cache() -> dict:
+    bucket = (tuple(sorted(_cfg().items())), bool(st.session_state.get("use_sample")))
+    return _cache_store().setdefault(bucket, {})
+
+
 def get_sources(keys: list, force: bool = False, on_progress=None) -> dict:
     """批量获取，返回 {source_key: result}。
 
     缓存分四类：ok 按 CACHE_TTL；stale/fail/sample 按 FAIL_TTL 短缓存——
     既不反复冲击限流接口，又保证 2 分钟后自动重试。force=True 时全部重抓。
+    有效期从 checked（上次请求的时间）算起，不能用 ts：降级时 ts 是旧数据的时间，
+    往往早已超过 FAIL_TTL，短缓存会因此失效。
     重抓时先把旧快照交给 on_progress，再按来源完成顺序增量更新页面。
     """
-    cache_all = st.session_state.setdefault("data_cache", {})
+    cache_all = _data_cache()
     results = {}
     todo = []
     now = time.time()
     for k in keys:
         c = cache_all.get(k)
-        if c and not force and now - c["ts"] < (CACHE_TTL if c.get("kind") == "ok" else FAIL_TTL):
+        if c and not force and now - c["checked"] < (CACHE_TTL if c.get("kind") == "ok" else FAIL_TTL):
             kind = c.get("kind", "ok")
             res = {"ok": kind in ("ok", "stale"), "items": c.get("items", []),
                    "stale": kind == "stale", "ts": c["ts"]}
@@ -177,8 +216,8 @@ def get_sources(keys: list, force: bool = False, on_progress=None) -> dict:
                 except Exception as e:
                     res = {"ok": False, "items": [], "ts": time.time(), "error": str(e)}
                 results[k] = res
-                cache_all[k] = {"ts": res["ts"], "items": res.get("items") or [],
-                                "kind": _cache_kind(res)}
+                cache_all[k] = {"ts": res["ts"], "checked": time.time(),
+                                "items": res.get("items") or [], "kind": _cache_kind(res)}
                 completed += 1
                 if on_progress:
                     on_progress(dict(results), completed, len(todo))
@@ -368,7 +407,7 @@ def _render_cross_results(topn: int, results: dict, keys: list, final: bool):
             st.warning(
                 f"暂时没有交叉话题：当前有 {len(down)} 个源不可用（{'、'.join(down)}），"
                 f"命中源越少，能配对的交叉话题就越少。可点击「立即刷新」重试；"
-                f"若公共实例持续限流，可在侧边栏填入自部署 60s API 实例地址。")
+                f"若公共实例持续限流，部署者可配置自部署的 60s API 实例（见 README）。")
         else:
             st.info("暂时没有发现跨源同热的焦点事件（各榜单可能还没对齐，稍后再试试）")
 
@@ -417,8 +456,8 @@ def render_nav():
 
 @st.fragment(run_every="60s")
 def render_ticker():
-    """跑马灯：只读会话缓存，不触发抓取——首帧不阻塞，数据就绪后自动填充。"""
-    cache = st.session_state.get("data_cache") or {}
+    """跑马灯：只读缓存，不触发抓取——首帧不阻塞，数据就绪后自动填充。"""
+    cache = _data_cache()
     parts = []
     for k in TICKER_KEYS:
         c = cache.get(k)
@@ -453,41 +492,54 @@ def render_hero(n_sources: int) -> bool:
 
 # ---------------------------------------------------------------- 侧边栏
 
-def render_sidebar():
-    env_proxy = os.environ.get("HTTPS_PROXY") or os.environ.get("https_proxy") or ""
-    st.session_state.setdefault("use_sample", False)
+def _render_network_settings():
+    """网络设置面板，仅在 _local_settings() 为真时渲染。"""
+    env_proxy = _env("HTTPS_PROXY") or _env("https_proxy")
     st.session_state.setdefault("proxy_enabled", bool(env_proxy))
     st.session_state.setdefault("proxy_url", env_proxy)
-    st.session_state.setdefault("sixty_base", "")
-    st.session_state.setdefault("weibo_cookie", "")
+    st.session_state.setdefault("sixty_base", _env("HOTRADAR_SIXTY_BASE"))
+    st.session_state.setdefault("weibo_cookie", _env("HOTRADAR_WEIBO_COOKIE"))
+
+    with st.expander("网络与数据接口", expanded=False):
+        st.caption("各源均直连第一方接口（微博、知乎免 Cookie），60s API 仅作兜底；海外网络通常需配置代理。")
+        st.text_input("60s API 实例（可选，留空用内置实例）",
+                      key="sixty_base", placeholder="https://your-instance.example.com")
+        st.text_input("微博 Cookie（可选，直连被风控时填 SUB=... 更稳）",
+                      key="weibo_cookie",
+                      placeholder="通常无需填写；登录 weibo.com 后从浏览器复制",
+                      type="password")
+        st.checkbox("启用代理", key="proxy_enabled")
+        st.text_input("HTTPS 代理（示例：https://1.2.3.4:8080）", key="proxy_url")
+        st.checkbox("忽略 SSL 证书验证（拦截代理需开启）", key="insecure_ssl", value=False)
+        cols = st.columns(2)
+        with cols[0]:
+            test = st.button("测试连接")
+        with cols[1]:
+            # 必须用回调：控件渲染之后再改它们的 session_state，Streamlit 会抛异常
+            st.button("一键选代理", on_click=_auto_pick_proxy, args=(env_proxy,))
+        if test:
+            ok = _probe_url("https://top.baidu.com/api/board?platform=pc&tab=realtime")
+            if ok:
+                st.success("连接正常")
+            else:
+                st.error("无法连接百度接口，可能需要代理或稍后重试")
+        picked = st.session_state.pop("proxy_pick_result", None)
+        if picked:
+            ok, msg = picked
+            if ok:
+                st.success(msg)
+            else:
+                st.error(msg)
+
+
+def render_sidebar():
+    st.session_state.setdefault("use_sample", False)
 
     with st.sidebar:
         st.header("设置")
         st.checkbox("使用示例数据（无网络预览）", key="use_sample")
-        with st.expander("网络与数据接口", expanded=False):
-            st.caption("各源均直连第一方接口（微博、知乎免 Cookie），60s API 仅作兜底；海外网络通常需配置代理。")
-            st.text_input("60s API 实例（可选，留空用内置实例）",
-                          key="sixty_base", placeholder="https://your-instance.example.com")
-            st.text_input("微博 Cookie（可选，直连被风控时填 SUB=... 更稳）",
-                          key="weibo_cookie",
-                          placeholder="通常无需填写；登录 weibo.com 后从浏览器复制",
-                          type="password")
-            st.checkbox("启用代理", key="proxy_enabled")
-            st.text_input("HTTPS 代理（示例：https://1.2.3.4:8080）", key="proxy_url")
-            st.checkbox("忽略 SSL 证书验证（拦截代理需开启）", key="insecure_ssl", value=False)
-            cols = st.columns(2)
-            with cols[0]:
-                test = st.button("测试连接")
-            with cols[1]:
-                auto = st.button("一键选代理")
-            if test:
-                ok = _probe_url("https://top.baidu.com/api/board?platform=pc&tab=realtime")
-                if ok:
-                    st.success("连接正常")
-                else:
-                    st.error("无法连接百度接口，可能需要代理或稍后重试")
-            if auto:
-                _auto_pick_proxy(env_proxy)
+        if _local_settings():
+            _render_network_settings()
 
         with st.expander("数据源诊断", expanded=False):
             st.caption("并行探测全部数据源，检查可用性与耗时（不影响缓存）。")
@@ -526,6 +578,7 @@ def _probe_source(key: str, cfg: dict) -> dict:
 
 
 def _auto_pick_proxy(env_proxy: str):
+    """按钮回调。只改本会话的设置，不写 os.environ（那会影响整个进程的所有会话）。"""
     import requests
     candidates = ([env_proxy] if env_proxy else []) + [
         "https://127.0.0.1:7890", "http://127.0.0.1:7890",
@@ -543,17 +596,16 @@ def _auto_pick_proxy(env_proxy: str):
                 if proxy:
                     st.session_state["proxy_enabled"] = True
                     st.session_state["proxy_url"] = proxy
-                    os.environ["HTTPS_PROXY"] = proxy
-                    os.environ["https_proxy"] = proxy
-                    st.success(f"已选择代理：{proxy}")
+                    msg = f"已选择代理：{proxy}"
                 else:
                     st.session_state["proxy_enabled"] = False
                     st.session_state["proxy_url"] = ""
-                    st.success("直连可用，已关闭代理")
+                    msg = "直连可用，已关闭代理"
+                st.session_state["proxy_pick_result"] = (True, msg)
                 return
         except Exception:
             continue
-    st.error("未找到可用代理，请手动填写再试")
+    st.session_state["proxy_pick_result"] = (False, "未找到可用代理，请手动填写再试")
 
 
 # ---------------------------------------------------------------- 页脚

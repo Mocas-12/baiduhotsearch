@@ -3,7 +3,7 @@
 
 每个 fetcher 返回统一 schema 的 list[dict]：
     {"rank": 排名, "title": 标题, "url": 链接, "desc": 简介, "heat": 热度(float|None)}
-fetcher 只接收一个普通 dict 参数 cfg（由 app.py 从 session_state 组装），不依赖 streamlit：
+fetcher 只接收一个普通 dict 参数 cfg（由 app.py 组装），不依赖 streamlit：
     cfg = {"proxy": str|None, "insecure": bool, "sixty_base": str|None,
            "weibo_cookie": str|None}
 任何失败直接抛异常，由上层决定降级策略。
@@ -13,11 +13,12 @@ import random
 import re
 import time
 import xml.etree.ElementTree as ET
+from datetime import datetime, timezone
 from urllib.parse import quote
 
 import requests
 
-# 60s API 官方公共实例限流较严，内置官方 + 社区双实例容灾；用户可在侧边栏覆盖
+# 60s API 官方公共实例限流较严，内置官方 + 社区双实例容灾；部署者可用 HOTRADAR_SIXTY_BASE 覆盖
 SIXTY_BASES = ["https://60s.viki.moe", "https://60s-api.viki.moe"]
 
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -434,7 +435,7 @@ def _parse_rss(text: str, max_items: int = 30, with_time: bool = False):
         title = (item.findtext("title") or "").strip()
         link = (item.findtext("link") or "").strip()
         desc = (item.findtext("description") or "").strip()
-        ts = _parse_rfc822(item.findtext("pubDate")) if with_time else None
+        ts = _parse_time(item.findtext("pubDate")) if with_time else None
         if title:
             out.append((title, link, desc, ts) if with_time else (title, link, desc))
         if len(out) >= max_items:
@@ -444,8 +445,8 @@ def _parse_rss(text: str, max_items: int = 30, with_time: bool = False):
         link_el = entry.find("atom:link", ns)
         link = (link_el.get("href") if link_el is not None else "") or (entry.findtext("link") or "")
         desc = (entry.findtext("atom:summary", namespaces=ns) or entry.findtext("summary") or "").strip()
-        ts = (_parse_rfc822(entry.findtext("atom:updated", namespaces=ns))
-              or _parse_rfc822(entry.findtext("atom:published", namespaces=ns))) if with_time else None
+        ts = (_parse_time(entry.findtext("atom:updated", namespaces=ns))
+              or _parse_time(entry.findtext("atom:published", namespaces=ns))) if with_time else None
         if title:
             out.append((title, link.strip(), desc, ts) if with_time else (title, link.strip(), desc))
         if len(out) >= max_items:
@@ -462,6 +463,24 @@ def _parse_rfc822(text: str):
         return parsedate_to_datetime(text.strip()).timestamp()
     except Exception:
         return None
+
+
+def _parse_time(text: str):
+    """订阅源时间 → epoch 秒：RSS 用 RFC 822，Atom（如 Product Hunt）用 ISO 8601。
+
+    无时区的 ISO 时间按 UTC 处理；解析失败返回 None。
+    """
+    ts = _parse_rfc822(text)
+    if ts is not None or not text:
+        return ts
+    # Python 3.11 之前的 fromisoformat 不认「Z」和任意位数的小数秒
+    iso = re.sub(r"[.,]\d+", "", text.strip())
+    iso = re.sub(r"[zZ]$", "+00:00", iso)
+    try:
+        dt = datetime.fromisoformat(iso)
+    except ValueError:
+        return None
+    return (dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)).timestamp()
 
 
 def _rss_items(cfg, url, max_items=30, split_source_suffix=False):

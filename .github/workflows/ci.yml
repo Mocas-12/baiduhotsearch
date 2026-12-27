@@ -24,7 +24,7 @@ jobs:
           cache: pip
 
       - name: Install test dependencies
-        run: pip install pytest requests
+        run: pip install pytest -r requirements.txt
 
       - name: Unit tests
         run: python -m pytest tests/ -q
